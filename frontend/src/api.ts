@@ -15,15 +15,15 @@ export type Route = { graph_version: number; mode: Mode; algorithm: Algorithm; r
 export type StationDetail = Station & { line_ids: number[]; facilities: string[]; neighbors: RouteEdge[] }
 
 export const modes: { id: Mode; name: string; short: string; icon: string; unit: string }[] = [
-  { id: 'distance', name: '最短距离', short: '距离', icon: 'ruler', unit: '米' },
-  { id: 'time', name: '最少时间', short: '时间', icon: 'clock', unit: '秒' },
+  { id: 'time', name: '最短时间', short: '时间', icon: 'clock', unit: '秒' },
   { id: 'transfers', name: '最少换乘', short: '换乘', icon: 'switch', unit: '次' },
+  { id: 'distance', name: '最短距离', short: '距离', icon: 'ruler', unit: '米' },
 ]
 
 export async function api<T>(path: string, body?: unknown, method = 'POST'): Promise<T> {
   const response = await fetch(path, body === undefined ? undefined : {
     method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  })
+  }).catch(() => { throw new Error("无法连接轨道服务，请检查后端是否已启动。") })
   if (!response.headers.get('Content-Type')?.includes('application/json')) {
     throw new Error(`服务未返回数据（HTTP ${response.status}）`)
   }
