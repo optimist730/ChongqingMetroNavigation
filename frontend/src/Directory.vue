@@ -12,7 +12,7 @@ const stations = computed(() => new Map(props.network.stations.map(s => [s.id, s
 const shown = computed(() => props.network.stations.filter(s => matchesStation(s, term.value)))
 const memberships = computed(() => props.network.line_stations
   .filter(m => m.line_id === activeLine.value)
-  .sort((a, b) => (a.station_code || '').localeCompare(b.station_code || '')))
+  .sort((a, b) => a.station_order - b.station_order))
 const pane = ref<HTMLElement>()
 watch(activeLine, () => { if (pane.value?.parentElement) pane.value.parentElement.scrollTop = 0 })
 
@@ -49,10 +49,10 @@ function select(id: number) {
     <template v-else>
       <button class="link-button" @click="activeLine = null"><Icon name="back" :size="17" />全部线路</button>
       <h1><i class="line-dot" :style="{ background: line.color }" /> {{ line.name }}</h1>
-      <p class="muted">{{ line.enabled === false ? '线路停用 · ' : '' }}共 {{ memberships.length }} 站 · 按站点编号排列</p>
+      <p class="muted">{{ line.enabled === false ? '线路停用 · ' : '' }}共 {{ memberships.length }} 站 · 按实际站序排列</p>
       <button v-for="m in memberships" :key="m.station_id" class="directory-row line-row" :style="{ '--rail': line.color }" @click="select(m.station_id)">
         <i /><strong>{{ stations.get(m.station_id)?.name }}</strong>
-        <small>{{ stations.get(m.station_id)?.enabled === false ? '停用' : m.station_code }}</small>
+        <small>{{ !m.available ? '停用' : m.station_code }}</small>
         <Icon name="chevron" :size="14" />
       </button>
     </template>

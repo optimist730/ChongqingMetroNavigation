@@ -1,6 +1,9 @@
 <script setup lang="ts">
 defineProps<{ name: string; size?: number }>()
 const paths: Record<string, string> = {
+  user: 'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2',
+  chart: 'M3 3v18h18M8 16v-4m5 4V5m5 11V9',
+  alert: 'M12 3 2 21h20zM12 9v5m0 3h.01',
   metro: 'M5 16V6a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3ZM5 11h14M9 19l-2 3m8-3 2 3M8.7 15h.1m6.4 0h.1',
   route: 'M8 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0Zm0 0h9a3.5 3.5 0 1 1 0 7H7a3.5 3.5 0 1 0 0 7h9m6 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z',
   map: 'M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15',

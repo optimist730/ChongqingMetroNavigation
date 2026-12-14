@@ -20,7 +20,7 @@ const neighbors = computed(() => props.detail?.neighbors.filter(e => e.type === 
     <template v-else-if="detail">
       <div class="line-badges">
         <span v-for="m in memberships" :key="m.line_id" :style="{ borderColor: lines.get(m.line_id)?.color }">
-          {{ lines.get(m.line_id)?.name }} {{ m.station_code }}{{ lines.get(m.line_id)?.enabled === false ? ' · 停用' : '' }}
+          {{ lines.get(m.line_id)?.name }} {{ m.station_code }}{{ !m.available ? ' · 停用' : '' }}
         </span>
       </div>
       <p v-if="detail.enabled === false" class="notice error">该站点已停用</p>

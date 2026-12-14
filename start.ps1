@@ -1,37 +1,37 @@
-param(
-    [ValidateRange(1, 65535)][int]$Port = 8080,
-    [switch]$Build
-)
-
 $ErrorActionPreference = 'Stop'
+$previousJava = $env:JAVA_HOME
+$previousPath = $env:Path
+$previousPassword = $env:METRO_DB_PASSWORD
+$previousUser = $env:METRO_DB_USER
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    $metroBuild = Join-Path $PSScriptRoot 'build/windows'
-    $metroServer = Join-Path $metroBuild 'metro_server.exe'
-    $metroReleaseServer = Join-Path $metroBuild 'Release/metro_server.exe'
-    if ($Build -or !(Test-Path 'frontend/dist/index.html' -PathType Leaf)) {
-        if (!(Get-Command npm.cmd -ErrorAction SilentlyContinue)) { throw 'Node.js and npm are required to build the frontend.' }
-        if (!(Test-Path 'frontend/node_modules' -PathType Container)) {
-            npm.cmd --prefix frontend ci --no-fund --no-audit
-            if ($LASTEXITCODE -ne 0) { throw 'Frontend dependency installation failed.' }
-        }
-        npm.cmd --prefix frontend run build
-        if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed.' }
+    if (!$env:JAVA_HOME) { $env:JAVA_HOME = [Environment]::GetEnvironmentVariable('JAVA_HOME', 'Machine') }
+    $maven = $env:MAVEN_HOME
+    if (!$maven) { $maven = [Environment]::GetEnvironmentVariable('MAVEN_HOME', 'Machine') }
+    if ($maven) { $env:Path = "$maven\bin;$env:Path" }
+    if ($env:JAVA_HOME) { $env:Path = "$env:JAVA_HOME\bin;$env:Path" }
+    if (!(Get-Command mvn.cmd -ErrorAction SilentlyContinue)) { throw 'Maven is required.' }
+    if (!(Get-Command javac.exe -ErrorAction SilentlyContinue)) { throw 'JDK 27 is required.' }
+
+    if (!(Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
+        $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
     }
-    if ($Build -or (!(Test-Path $metroServer -PathType Leaf) -and !(Test-Path $metroReleaseServer -PathType Leaf))) {
-        if (!(Get-Command cmake -ErrorAction SilentlyContinue)) { throw 'CMake 3.20 or later is required.' }
-        $metroGenerator = @()
-        if (!(Test-Path (Join-Path $metroBuild 'CMakeCache.txt')) -and (Get-Command mingw32-make -ErrorAction SilentlyContinue)) {
-            $metroGenerator = @('-G', 'MinGW Makefiles')
-        }
-        cmake -S . -B $metroBuild @metroGenerator -DCMAKE_BUILD_TYPE=Release
-        if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed.' }
-        cmake --build $metroBuild --config Release --parallel
-        if ($LASTEXITCODE -ne 0) { throw 'C++ build failed.' }
+    if (!(Test-Path 'frontend/node_modules/axios') -or !(Test-Path 'frontend/node_modules/element-plus') -or !(Test-Path 'frontend/node_modules/echarts')) {
+        npm.cmd --prefix frontend ci --no-audit --no-fund
+        if ($LASTEXITCODE) { throw 'Frontend installation failed.' }
     }
-    if (!(Test-Path $metroServer -PathType Leaf)) { $metroServer = $metroReleaseServer }
-    & $metroServer $Port
-    if ($LASTEXITCODE -ne 0) { throw 'The metro server stopped with an error.' }
+    npm.cmd --prefix frontend run build
+    if ($LASTEXITCODE) { throw 'Frontend build failed.' }
+    & .\database\mysql.ps1 Start
+    $account = (Import-Clixml -LiteralPath '.\database\runtime\accounts.xml').App
+    $env:METRO_DB_USER = $account.UserName
+    $env:METRO_DB_PASSWORD = $account.GetNetworkCredential().Password
+    mvn.cmd -f backend/pom.xml -B -ntp spring-boot:run
+    if ($LASTEXITCODE) { throw "Maven exited with code $LASTEXITCODE." }
 } finally {
+    $env:METRO_DB_PASSWORD = $previousPassword
+    $env:METRO_DB_USER = $previousUser
+    $env:JAVA_HOME = $previousJava
+    $env:Path = $previousPath
     Pop-Location
 }

@@ -1,186 +1,208 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { api, type Network } from './api'
+import { ref, watch, computed, defineAsyncComponent } from 'vue'
+import { api, beijing, type Network } from './api'
+import NetworkEditor from './NetworkEditor.vue'
 import Icon from './Icon.vue'
-
-const props = defineProps<{ network: Network }>()
-const emit = defineEmits<{ saved: [] }>()
-type Collection = 'stations' | 'lines' | 'line_stations' | 'ride_edges' | 'transfer_edges'
-type Value = string | number | boolean | null | undefined
-type Row = Record<string, Value>
-type Field = { key: string; name: string; type: 'text' | 'area' | 'number' | 'color' | 'station' | 'line' }
-const tabs: { id: Collection; label: string; icon: string }[] = [
-  { id: 'stations', label: '站点', icon: 'pin' },
-  { id: 'lines', label: '线路', icon: 'metro' },
-  { id: 'line_stations', label: '站点归属', icon: 'layers' },
-  { id: 'ride_edges', label: '乘车区间', icon: 'route' },
-  { id: 'transfer_edges', label: '换乘关系', icon: 'switch' },
-]
-const fields: Record<Collection, Field[]> = {
-  stations: [{ key: 'name', name: '站名', type: 'text' }, { key: 'description', name: '简介', type: 'area' },
-             { key: 'map_x', name: '示意图 X（0–2000，可留空）', type: 'number' }, { key: 'map_y', name: '示意图 Y（0–1838，可留空）', type: 'number' }],
-  lines: [{ key: 'name', name: '线路名称', type: 'text' }, { key: 'color', name: '线路颜色', type: 'color' }],
-  line_stations: [{ key: 'station_id', name: '站点', type: 'station' }, { key: 'line_id', name: '线路', type: 'line' }],
-  ride_edges: [{ key: 'line_id', name: '线路', type: 'line' }, { key: 'from_station', name: '出发站', type: 'station' },
-               { key: 'to_station', name: '到达站', type: 'station' }, { key: 'distance_m', name: '距离（米）', type: 'number' }],
-  transfer_edges: [{ key: 'station_id', name: '换乘站', type: 'station' }, { key: 'from_line_id', name: '换出线路', type: 'line' },
-                   { key: 'to_line_id', name: '换入线路', type: 'line' }, { key: 'note', name: '换乘说明', type: 'text' }],
+const OverviewChart=defineAsyncComponent(()=>import('./OverviewChart.vue'))
+const props=defineProps<{network:Network}>()
+const emit=defineEmits<{ saved:[] }>()
+const tabs=[
+  ['statistics','管理总览','chart'],['network','路网维护','map'],['interruptions','停运管理','alert'],
+  ['fare-rules','票价规则','coin'],['users','用户管理','user'],['logs','操作审计','history']
+] as const
+const cards=[['queries','历史查询','route'],['segments','可通行区间','metro'],['interruptions','停运方向','alert'],['users','启用账号','user']]
+type Row=Record<string,any>
+const active=ref<typeof tabs[number]>(tabs[0])
+const tab=computed(()=>active.value[0])
+const rows=ref<Row[]>([])
+const stats=ref<{counts:Row;trend:{label:string;total:number}[];popular:Row[]}>()
+const working=ref(false)
+const loading=ref(false)
+const error=ref('')
+const notice=ref('')
+const page=ref(0)
+const state=ref('')
+const meters=ref(6500)
+const estimate=ref<number>()
+const filter=ref<number>()
+const edges=computed(()=>props.network.ride_edges.filter(e=>e.available && (!filter.value || e.line_id===filter.value)))
+const station=computed(()=>new Map(props.network.stations.map(s=>[s.id,s.name])))
+const lines=computed(()=>new Map(props.network.lines.map(l=>[l.id,l.name])))
+function edgeLabel(id:number) {
+  const e=props.network.ride_edges.find(x=>x.id===id)
+  return e ? lines.value.get(e.line_id)+' · '+station.value.get(e.from_station)+' → '+station.value.get(e.to_station) : '区间 '+id
 }
-const collection = ref<Collection>('stations')
-const keyword = ref('')
-const lineFilter = ref<number | null>(null)
-const editor = ref<HTMLElement>()
-const table = ref<HTMLElement>()
-const page = ref(0)
-const draft = ref<Row | null>(null)
-const editing = ref(false)
-const deleting = ref(false)
-const cascade = ref(false)
-const result = ref('')
-const failure = ref('')
-const busy = ref(false)
-const editingVersion = ref(0)
-const pageSize = 10
-const stations = computed(() => new Map(props.network.stations.map(s => [s.id, s.name])))
-const lines = computed(() => new Map(props.network.lines.map(s => [s.id, s.name])))
-const title = computed(() => tabs.find(item => item.id === collection.value)!.label)
-const rowKey = (row: Row) => String(row.id ?? `${row.station_id}-${row.line_id}`)
-
-function name(row: Row, field: string, group: 'station' | 'line') {
-  const id = Number(row[field])
-  return (group === 'station' ? stations.value : lines.value).get(id) ?? '—'
-}
-function rowLabel(row: Row) {
-  switch (collection.value) {
-    case 'stations': case 'lines': return String(row.name)
-    case 'line_stations': return `${name(row, 'station_id', 'station')} · ${name(row, 'line_id', 'line')}`
-    case 'ride_edges': return `${name(row, 'from_station', 'station')} → ${name(row, 'to_station', 'station')}`
-    case 'transfer_edges': return `${name(row, 'station_id', 'station')} · ${name(row, 'from_line_id', 'line')} → ${name(row, 'to_line_id', 'line')}`
-  }
-}
-function secondary(row: Row) {
-  switch (collection.value) {
-    case 'stations': return [props.network.stations.find(s => s.id === row.id)?.station_codes?.join(' · '), row.description].filter(Boolean).join(' · ') || '—'
-    case 'lines': return `线号 ${row.line_code ?? '—'} · ${row.color}`
-    case 'line_stations': return row.station_code ?? '—'
-    case 'ride_edges': return `${name(row, 'line_id', 'line')} · ${row.distance_m} 米 · 估算 ${row.time_s} 秒`
-    case 'transfer_edges': return `换乘 ${row.time_s} 秒${row.note ? ` · ${row.note}` : ''}`
-  }
-}
-const rows = computed(() => {
-  const term = keyword.value.toLowerCase().trim()
-  return (props.network[collection.value] as Row[]).filter(row => {
-    if (lineFilter.value != null) {
-      const related = collection.value === 'stations'
-        ? props.network.line_stations.some(m => m.station_id === row.id && m.line_id === lineFilter.value)
-        : [row.line_id, row.from_line_id, row.to_line_id].includes(lineFilter.value)
-      if (!related) return false
-    }
-    return `${rowLabel(row)} ${secondary(row)}`.toLowerCase().includes(term)
-  })
-})
-const pages = computed(() => Math.max(1, Math.ceil(rows.value.length / pageSize)))
-const visible = computed(() => rows.value.slice(page.value * pageSize, (page.value + 1) * pageSize))
-watch(collection, () => { draft.value = null; keyword.value = ''; lineFilter.value = null; page.value = 0; result.value = ''; failure.value = '' })
-watch([keyword, lineFilter], () => { page.value = 0 })
-watch(pages, value => { page.value = Math.min(page.value, value - 1) })
-
-function edit(row?: Row) {
-  result.value = ''; failure.value = ''; deleting.value = false; cascade.value = false
-  editingVersion.value = props.network.graph_version
-  editing.value = Boolean(row)
-  draft.value = row ? { ...row, enabled: row.enabled !== false } : { enabled: true, color: '#168674', line_id: lineFilter.value ?? undefined }
-  nextTick(() => editor.value?.scrollIntoView({ block: 'nearest' }))
-}
-
-async function save(remove = false) {
-  if (!draft.value) return
-  const row = draft.value
-  const isMembership = collection.value === 'line_stations'
-  const hasRow = editing.value
-  const url = `/api/${collection.value.replaceAll('_', '-')}${hasRow && !isMembership ? `/${row.id}` : ''}`
-  const values: Row = { graph_version: editingVersion.value }
-  failure.value = ''; result.value = ''
-  if (!remove && hasRow && isMembership) { failure.value = '归属已存在，修改时请先删除原归属。'; return }
-  for (const field of fields[collection.value]) {
-    const value = row[field.key]
-    if (field.type === 'number' && (value === '' || value == null)) values[field.key] = null
-    else values[field.key] = value
-  }
-  if (!isMembership) values.enabled = row.enabled
-  if (remove) values.cascade = cascade.value
-  busy.value = true
+const dateInput=(delta:number)=>new Date(Date.now()+28800000+delta).toISOString().slice(0,16)
+const closure=ref({segment_id:undefined as number|undefined,start:dateInput(0),end:dateInput(3600000),reason:'',both:true})
+let sequence=0
+async function read() {
+  const request=++sequence
+  loading.value=true; error.value=''; rows.value=[]; stats.value=undefined
   try {
-    const updated = await api<{ graph_version: number }>(url, values, remove ? 'DELETE' : hasRow ? 'PUT' : 'POST')
-    draft.value = null
-    result.value = `${remove ? '已删除' : '已保存'}，数据版本 ${updated.graph_version}`
+    if(tab.value==='network') return
+    const data=await api<any>('/api/admin/'+tab.value+'?page='+page.value)
+    if(request!==sequence) return
+    if(tab.value==='statistics') stats.value=data
+    else rows.value=data
+  } catch(e) {if(request===sequence) error.value=(e as Error).message}
+  finally {if(request===sequence) loading.value=false}
+}
+watch(tab,()=>{page.value=0;notice.value='';estimate.value=undefined;void read()},{immediate:true})
+async function save(path:string,data:unknown,prompt:string,method='PUT') {
+  if(working.value || !confirm(prompt)) return
+  working.value=true;error.value='';notice.value=''
+  try{
+    await api('/api/admin/'+path,data,method)
+    notice.value='已保存并记录审计日志'
     emit('saved')
-    nextTick(() => table.value?.scrollIntoView({ block: 'nearest' }))
-  } catch (error) {
-    failure.value = (error as Error).message
-  } finally {
-    busy.value = false
-  }
+    await read()
+  }catch(e){error.value=(e as Error).message}
+  finally{working.value=false}
+}
+function publish(){
+  const c=closure.value
+  void save('interruptions',{...c,graph_version:props.network.graph_version,
+    start:Date.parse(c.start+'+08:00')/1000,end:Date.parse(c.end+'+08:00')/1000},
+    '确认发布'+(c.both?'双向':'单向')+'停运？','POST')
+}
+async function preview(){
+  try{estimate.value=(await api<{price:number}>('/api/admin/fare-rules/estimate?meters='+meters.value)).price}
+  catch(e){error.value=(e as Error).message}
 }
 </script>
 
 <template>
-  <section class="subpage">
-    <div class="page-heading">
-      <div><h1>路网管理工作台</h1><p>维护线路、站点与区间，保存后同步更新导航数据。</p></div>
-      <span class="subtle-tag"><Icon name="database" :size="15" />路网版本 {{ network.graph_version }}</span>
-    </div>
-    <div class="line-tabs">
-      <button v-for="tab in tabs" :key="tab.id" :class="{ selected: collection === tab.id }" :aria-pressed="collection === tab.id" :disabled="busy" @click="collection = tab.id">
-        <span><Icon :name="tab.icon" /></span>
-        <span>{{ tab.label }}<strong>{{ network[tab.id].length }}</strong></span>
-      </button>
-    </div>
-    <div class="work-grid">
-      <article ref="table" class="card work-table">
-        <div class="table-tools">
-          <label class="filter-input"><Icon name="search" :size="16" /><input type="search" v-model="keyword" :placeholder="`搜索${title}`" /></label>
-          <select v-if="collection !== 'lines'" v-model="lineFilter" aria-label="线路筛选">
-            <option :value="null">全部线路</option>
-            <option v-for="line in network.lines" :key="line.id" :value="line.id">{{ line.name }}</option>
-          </select>
-          <button class="primary compact" :disabled="busy" @click="edit()"><Icon name="plus" :size="17" />新增{{ title }}</button>
+  <section class="console">
+    <aside class="rail-menu">
+      <h2><Icon name="database"/>管理工作台</h2>
+      <button v-for="t in tabs" :key="t[0]" :disabled="working" :class="{on:t[0]===tab}" @click="active=t"><Icon :name="t[2]" :size="18"/>{{t[1]}}</button>
+    </aside>
+    <div class="console-body">
+      <div class="page-heading">
+        <div><h1>{{active[1]}}</h1><p>重庆轨道交通 · 路网版本 {{network.graph_version}}</p></div>
+        <button class="secondary compact" :disabled="working || loading" @click="emit('saved'); read()"><Icon name="refresh" :size="16"/>刷新</button>
+      </div>
+      <p v-if="error" class="notice error" role="alert">{{error}}</p>
+      <p v-if="notice" class="notice success" role="status">{{notice}}</p>
+      <p v-if="loading" class="empty">正在读取数据…</p>
+      <template v-else-if="tab==='statistics' && stats">
+        <div class="summary-grid">
+          <article class="card" v-for="[key,name,icon] in cards" :key="key">
+            <span><Icon :name="icon"/>{{name}}</span><strong>{{stats.counts[key]}}</strong>
+          </article>
         </div>
-        <p v-if="result" class="notice success" role="status">{{ result }}</p>
-        <table><thead><tr><th>{{ title }}</th><th>详情</th><th>状态</th><th>操作</th></tr></thead><tbody>
-          <tr v-for="row in visible" :key="rowKey(row)" :class="{ active: editing && draft && rowKey(draft) === rowKey(row) }">
-            <td><i v-if="collection === 'lines'" class="line-dot" :style="{ background: String(row.color) }" /> <strong>{{ rowLabel(row) }}</strong></td>
-            <td>{{ secondary(row) }}</td>
-            <td><span class="state" :class="{ off: row.enabled === false }">{{ collection === 'line_stations' ? '已关联' : row.enabled === false ? '停用' : '启用' }}</span></td>
-            <td><button class="link-button" :disabled="busy" @click="edit(row)"><Icon name="edit" :size="14" />{{ collection === 'line_stations' ? '管理' : '编辑' }}</button></td>
-          </tr>
-          <tr v-if="!visible.length"><td colspan="4">没有匹配的记录</td></tr>
-        </tbody></table>
-        <div class="pagination"><span>共 {{ rows.length }} 条</span><button class="secondary compact" :disabled="page === 0" @click="page--">上一页</button><span>{{ page + 1 }} / {{ pages }}</span><button class="secondary compact" :disabled="page + 1 >= pages" @click="page++">下一页</button></div>
+        <div class="insights">
+          <article class="card"><h2>近七日查询趋势</h2><p>按北京时间统计登录用户的查询次数</p>
+            <OverviewChart :data="stats.trend"/></article>
+          <article class="card"><h2>热门出发站</h2><p>累计查询次数，仅反映系统内使用情况</p>
+            <div class="ranking" v-for="(r,i) in stats.popular" :key="i"><b>{{r.position}}</b>{{r.name}}<span>{{r.total}} 次</span></div>
+            <div v-if="!stats.popular.length" class="empty"><Icon name="chart" :size="32"/>暂无登录用户查询记录</div>
+          </article>
+        </div>
+        <article class="card shortcuts"><h2>路网与运营</h2>
+          <button v-for="t in tabs.slice(1,4)" :key="t[0]" @click="active=t">
+            <Icon :name="t[2]"/>{{t[1]}}<Icon name="chevron" :size="15"/>
+          </button>
+        </article>
+      </template>
+      <NetworkEditor v-else-if="tab==='network'" :network="network" @saved="emit('saved')"/>
+      <article v-else-if="tab==='interruptions'" class="card work-table">
+        <h2>发布区间停运</h2><p>时间采用北京时间。双向发布生成两条记录，可独立撤销。</p>
+        <form class="operations" @submit.prevent="publish">
+          <label class="form-field">筛选线路<select v-model="filter" @change="closure.segment_id=undefined">
+            <option :value="undefined">全部线路</option><option v-for="l in network.lines" :key="l.id" :value="l.id">{{l.name}}</option>
+          </select></label>
+          <label class="form-field">区间方向<select required v-model="closure.segment_id">
+            <option v-for="e in edges" :key="e.id" :value="e.id">{{edgeLabel(e.id)}}</option>
+          </select></label>
+          <label class="form-field">开始时间<input type="datetime-local" v-model="closure.start" required/></label>
+          <label class="form-field">结束时间<input type="datetime-local" v-model="closure.end" required/></label>
+          <label class="form-field">原因<input v-model.trim="closure.reason" maxlength="255" required/></label>
+          <label class="checkbox"><input type="checkbox" v-model="closure.both"/>同时停运反方向</label>
+          <button class="primary compact" :disabled="working">发布停运</button>
+        </form>
+        <div class="table-tools"><select v-model="state" aria-label="停运状态"><option value="">全部状态</option>
+          <option v-for="s in ['生效中','待开始','已结束','已撤销']" :key="s">{{s}}</option>
+        </select></div>
+        <table><thead><tr><th>区间</th><th>停运时段</th><th>原因 / 发布人</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody><tr v-for="r in rows.filter(r=>!state||r.state===state)" :key="r.id">
+            <td>{{edgeLabel(r.segment_id)}}</td><td>{{beijing(r.begins)}}<br/>{{beijing(r.ends)}}</td><td>{{r.reason}} · {{r.actor}}</td>
+            <td><span class="state" :class="{off:r.state==='生效中'}">{{r.state}}</span></td>
+            <td><button v-if="['生效中','待开始'].includes(r.state)" class="link-button" :disabled="working" @click="save('interruptions/'+r.id+'/cancel',{},'确认撤销这个方向的停运？')">撤销</button></td>
+          </tr></tbody>
+        </table>
+        <div v-if="!rows.some(r=>!state||r.state===state)" class="empty">暂无匹配停运记录</div>
       </article>
-      <article ref="editor" class="card edit-panel" v-if="draft">
-        <div class="section-title"><h2><Icon :name="editing ? 'edit' : 'plus'" :size="18" />{{ editing ? '维护' : '新增' }}{{ title }}</h2><button class="icon-button" aria-label="关闭编辑" :disabled="busy" @click="draft = null"><Icon name="close" :size="17" /></button></div>
-        <form @submit.prevent="save()">
-          <label v-for="field in fields[collection]" :key="field.key" class="form-field">{{ field.name }}
-            <select v-if="field.type === 'station' || field.type === 'line'" v-model.number="draft[field.key]" :disabled="collection === 'line_stations' && editing" required><option disabled :value="undefined">请选择</option><option v-for="item in field.type === 'station' ? network.stations : network.lines" :key="item.id" :value="item.id">{{ item.name }}</option></select>
-            <textarea v-else-if="field.type === 'area'" :value="String(draft[field.key] ?? '')" @input="draft[field.key] = ($event.target as HTMLTextAreaElement).value" rows="3" />
-            <input v-else-if="field.type === 'number'" v-model.number="draft[field.key]" type="number" :min="field.key.startsWith('map_') ? 0 : 1" :max="field.key === 'map_x' ? 2000 : field.key === 'map_y' ? 1838 : undefined" :step="field.key.startsWith('map_') ? 'any' : 1" :required="!field.key.startsWith('map_')" />
-            <input v-else v-model="draft[field.key]" :type="field.type" :required="field.key === 'name'" />
-          </label>
-          <label v-if="collection !== 'line_stations'" class="checkbox"><input v-model="draft.enabled" type="checkbox" /> 参与导航计算</label>
-          <p v-if="failure" class="notice error" role="alert">{{ failure }}</p>
-          <div class="form-actions">
-            <button type="submit" class="primary compact" :disabled="busy || deleting || (collection === 'line_stations' && editing)"><Icon name="check" :size="16" />{{ busy ? '提交中…' : '保存' }}</button>
-            <button v-if="editing" type="button" class="secondary danger compact" :disabled="busy" @click="deleting = true"><Icon name="trash" :size="15" />删除</button>
+      <article v-else-if="tab==='fare-rules'" class="card work-table">
+        <h2>参考票价</h2><p>按可通行最短里程取对应下限档位。同站 0 元，票价不得递减。</p>
+        <form class="form-actions" @submit.prevent="preview">
+          <label class="filter-input"><input type="number" v-model.number="meters" min="0" required/>米</label>
+          <button class="secondary compact">按已保存规则试算</button><b v-if="estimate!=null">¥ {{estimate}}</b>
+        </form>
+        <form @submit.prevent="save('fare-rules',rows,'确认整体更新票价规则？历史票价不会改变。')">
+          <div class="tier" v-for="(r,i) in rows" :key="i">
+            <label>下限（米）<input type="number" v-model.number="r.meters" required min="0" :disabled="!i"/></label>
+            <label>票价（元）<input type="number" v-model.number="r.price" required min="0" step="0.01"/></label>
+            <button type="button" class="link-button danger" :disabled="!i" @click="rows.splice(i,1)">移除</button>
           </div>
-          <div v-if="deleting" class="delete-box">
-            <p>删除 {{ rowLabel(draft) }}？</p>
-            <label v-if="['stations', 'lines', 'line_stations'].includes(collection)" class="checkbox"><input v-model="cascade" type="checkbox" /> 同时删除关联数据</label>
-            <div class="form-actions"><button type="button" class="danger-button compact" :disabled="busy" @click="save(true)">确认删除</button><button type="button" class="secondary compact" :disabled="busy" @click="deleting = false">取消</button></div>
+          <div class="form-actions">
+            <button type="button" class="secondary" @click="rows.push({meters:Number(rows.at(-1)?.meters??0)+1000,price:rows.at(-1)?.price??0})">添加档位</button>
+            <button class="primary" :disabled="working">保存档位</button>
           </div>
         </form>
       </article>
-      <article v-else class="card edit-panel maintenance-guide"><h2><Icon name="bulb" /> 维护提示</h2><p>把站点加入线路后会自动分配五位编号。新增乘车区间前，先把两端站点加入该线路。</p><p>关闭「参与导航计算」可模拟临时停运。站点、线路和区间恢复后会重新参与导航。</p></article>
+      <article v-else class="card work-table">
+        <table v-if="tab==='users'"><thead><tr><th>账号</th><th>角色</th><th>注册时间</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody><tr v-for="r in rows" :key="r.id"><td>{{r.username}}</td><td>{{r.role==='ADMIN'?'管理员':'乘客'}}</td><td>{{beijing(r.created)}}</td>
+            <td><span class="state" :class="{off:!r.enabled}">{{r.enabled?'启用':'停用'}}</span></td>
+            <td><button v-if="r.role==='USER'" :disabled="working" class="link-button" @click="save('users/'+r.id,{enabled:!r.enabled},'确认修改账号状态？')">{{r.enabled?'停用':'启用'}}</button></td>
+          </tr></tbody>
+        </table>
+        <template v-else>
+          <table><thead><tr><th>时间</th><th>操作人</th><th>操作与对象</th><th>详情</th></tr></thead>
+            <tbody><tr v-for="r in rows.slice(0,20)" :key="r.id"><td>{{beijing(r.created)}}</td><td>{{r.actor}}</td>
+              <td>{{r.action}} · {{r.target}}<br/><small>{{r.item}}</small></td><td>{{JSON.parse(r.detail).summary}}</td></tr></tbody>
+          </table>
+          <p v-if="!rows.length" class="empty">暂无维护记录</p>
+          <div class="pagination"><button :disabled="!page" @click="page--;read()">上一页</button>第 {{page+1}} 页<button :disabled="rows.length<=20" @click="page++;read()">下一页</button></div>
+        </template>
+      </article>
     </div>
   </section>
 </template>
+
+<style scoped>
+.console {--ink:#0f172a;--green:#2563eb;--wash:#eff6ff;--muted:#526581;color:var(--ink);max-width:1550px;padding:var(--space) var(--gutter);margin:auto;display:grid;grid-template-columns:204px minmax(0,1fr);gap:25px}
+.rail-menu {background:linear-gradient(#162a4e,#0f172a);border-radius:20px;padding:23px 13px;color:#fff;min-height:calc(100vh - 135px)}
+.rail-menu h2,.rail-menu button,.summary-grid span,.shortcuts button,.ranking {display:flex;align-items:center;gap:11px}
+.rail-menu h2 {margin:5px 12px 30px;font-size:18px}
+.rail-menu button {border-radius:11px;color:#d5e3ff;width:100%;padding:14px 16px;margin-bottom:6px}
+.rail-menu button:hover,.rail-menu button.on {background:#2563eb;color:white}
+.console-body {min-width:0}
+.console-body :deep(.primary) {background:#2563eb;box-shadow:0 4px 10px #2563eb22}
+.console-body :deep(.secondary) {color:#1d4ed8;background:#eff6ff;border-color:#dbeafe}
+.console-body :deep(.state.off) {color:#b91c1c;background:#fef2f2}
+.page-heading h1 {font-size:26px}
+.console-body h2 {font-size:17px}
+.console-body article>p {font-size:13px;color:var(--muted);margin:8px 0 15px}
+.console-body>.notice {margin:0 0 14px}
+.summary-grid,.insights {display:grid;gap:16px;margin-bottom:20px}
+.summary-grid {grid-template-columns:repeat(4,1fr)}
+.summary-grid article,.insights article,.shortcuts {padding:22px;min-width:0}
+.summary-grid span {color:var(--muted)}
+.summary-grid svg,.ranking b,.shortcuts svg {color:var(--green)}
+.summary-grid strong {font-size:32px;display:block;margin-top:14px}
+.insights {grid-template-columns:1.6fr 1fr}
+.ranking {padding:10px 0;border-bottom:1px solid var(--line)}
+.ranking span {margin-left:auto}
+.shortcuts,.operations,.tier {display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.shortcuts button {padding:12px 16px;background:var(--wash);border-radius:10px}
+.operations {align-items:end;border-bottom:1px solid var(--line);padding-bottom:18px;margin-bottom:16px}
+.operations label {flex:1 1 215px}
+.operations .checkbox {padding:10px}
+.tier {padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
+.tier input {width:100px;padding:6px;border:1px solid var(--line);border-radius:6px}
+td:last-child {white-space:normal;overflow-wrap:anywhere;width:32%}
+@media(max-width:1100px){.console{display:block}.rail-menu{display:flex;overflow:auto;min-height:0;gap:6px;padding:9px;margin-bottom:16px}.rail-menu h2{display:none}.rail-menu button{white-space:nowrap;margin:0;justify-content:center;padding:10px}}
+@media(max-width:800px){.summary-grid{grid-template-columns:1fr 1fr}.insights{grid-template-columns:1fr}.summary-grid article{padding:15px}.work-table table{min-width:560px}.console{padding:12px}}
+</style>

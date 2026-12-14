@@ -79,6 +79,6 @@ function objective(route: Route) {
   </article>
   <p class="muted" v-if="route.totals">
     <template v-if="route.fare_distance_m != null">计费里程 {{ km(route.fare_distance_m) }}。</template>
-    时间与票价为课程数据估算值，仅供参考。
+    时间包含乘车和换乘，不含候车。票价按课程模型估算。
   </p>
 </template>

@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.metro.mapper.AdminMapper">
+<insert id="create" useGeneratedKeys="true" keyProperty="id">
+    <choose>
+      <when test="kind == 'lines'">INSERT INTO `lines`
+        (line_code,line_name,color_hex,is_loop,is_active)
+        VALUES (#{code},#{name},#{color},#{is_loop},#{enabled})</when>
+      <when test="kind == 'stations'">INSERT INTO stations
+        (station_code,station_name,description,district,longitude,latitude,map_x,map_y,is_active)
+        VALUES (#{code},#{name},#{description},#{district},#{longitude},#{latitude},#{map_x},#{map_y},#{enabled})</when>
+      <when test="kind == 'line-stations'">INSERT INTO line_stations
+        (line_id,station_id,station_order,display_code,is_active)
+        VALUES (#{line_id},#{station_id},#{station_order},#{code},#{enabled})</when>
+      <when test="kind == 'segments'">INSERT INTO segments
+        (from_line_station_id,to_line_station_id,distance_m,run_time_sec,distance_source,time_source,is_active)
+        VALUES (#{a},#{b},#{distance_m},#{time_s},#{source},#{source},#{enabled})</when>
+      <when test="kind == 'transfers'">INSERT INTO transfers
+        (from_line_station_id,to_line_station_id,transfer_time_sec,note,time_source,is_active)
+        VALUES (#{a},#{b},#{time_s},#{note},#{source},#{enabled})</when>
+    </choose>
+  </insert>
+  <update id="update">
+    <choose>
+      <when test="kind == 'lines'">UPDATE `lines` SET
+        line_name=#{name},color_hex=#{color},is_active=#{enabled}
+        WHERE line_id=#{id}</when>
+      <when test="kind == 'stations'">UPDATE stations SET
+        station_name=#{name},description=#{description},district=#{district},longitude=#{longitude},latitude=#{latitude},map_x=#{map_x},map_y=#{map_y},is_active=#{enabled}
+        WHERE station_id=#{id}</when>
+      <when test="kind == 'line-stations'">UPDATE line_stations SET
+        is_active=#{enabled}
+        WHERE line_station_id=#{id}</when>
+      <when test="kind == 'segments'">UPDATE segments SET
+        distance_m=#{distance_m},run_time_sec=#{time_s},distance_source=#{source},time_source=#{source},is_active=#{enabled}
+        WHERE segment_id=#{id}</when>
+      <when test="kind == 'transfers'">UPDATE transfers SET
+        transfer_time_sec=#{time_s},note=#{note},time_source=#{source},is_active=#{enabled}
+        WHERE transfer_id=#{id}</when>
+    </choose>
+  </update>
+  <update id="disable">
+    <choose>
+      <when test="kind == 'lines'">UPDATE `lines` SET is_active=0 WHERE line_id=#{id}</when>
+      <when test="kind == 'stations'">UPDATE stations SET is_active=0 WHERE station_id=#{id}</when>
+      <when test="kind == 'line-stations'">UPDATE line_stations SET is_active=0 WHERE line_station_id=#{id}</when>
+      <when test="kind == 'segments'">UPDATE segments SET is_active=0 WHERE segment_id=#{id}</when>
+      <when test="kind == 'transfers'">UPDATE transfers SET is_active=0 WHERE transfer_id=#{id}</when>
+    </choose>
+  </update>
+  <update id="enableUser">
+    UPDATE users SET is_active=#{enabled} WHERE user_id=#{id} AND role='USER'
+  </update>
+  <select id="users" resultType="map">
+    SELECT user_id AS id,username,role,is_active AS enabled, UNIX_TIMESTAMP(created_at)*1000 AS created
+    FROM users ORDER BY user_id DESC
+  </select>
+  <select id="interruptions" resultType="map">
+    SELECT interruption_id AS id,segment_id,UNIX_TIMESTAMP(start_time)*1000 AS begins,
+      UNIX_TIMESTAMP(end_time)*1000 AS ends,reason,username AS actor,
+      CASE WHEN is_cancelled THEN '已撤销' WHEN start_time>UTC_TIMESTAMP() THEN '待开始'
+        WHEN end_time>UTC_TIMESTAMP() THEN '生效中' ELSE '已结束' END AS state
+    FROM service_interruptions JOIN users ON created_by=user_id ORDER BY interruption_id DESC
+  </select>
+  <select id="fares" resultType="map">
+    SELECT min_distance_m AS meters,fare_yuan AS price FROM fare_rules ORDER BY min_distance_m
+  </select>
+  <select id="logs" resultType="map">
+    SELECT log_id AS id,username AS actor,operation_type AS action,target_table AS target,target_id AS item,
+      CAST(change_detail AS CHAR) AS detail, UNIX_TIMESTAMP(o.created_at)*1000 AS created
+    FROM operation_logs o JOIN users u ON o.operator_id=u.user_id ORDER BY log_id DESC LIMIT 21 OFFSET #{offset}
+  </select>
+  <select id="statistics" resultType="map">
+    SELECT (SELECT COUNT(*) FROM users WHERE is_active=1) AS users,
+           (SELECT COUNT(*) FROM route_history) AS queries,
+           (SELECT COUNT(*) FROM service_interruptions WHERE is_cancelled=0 AND
+             start_time&lt;=UTC_TIMESTAMP() AND end_time>UTC_TIMESTAMP()) AS interruptions,
+           (SELECT COUNT(*) FROM v_routing_edges WHERE edge_type='ride') AS segments
+  </select>
+  <select id="trend" resultType="map">
+    WITH RECURSIVE days(d) AS (
+      SELECT DATE(UTC_TIMESTAMP()+INTERVAL 8 HOUR)-INTERVAL 6 DAY
+      UNION ALL SELECT d+INTERVAL 1 DAY FROM days WHERE d&lt;DATE(UTC_TIMESTAMP()+INTERVAL 8 HOUR)
+    )
+    SELECT DATE_FORMAT(d,'%m-%d') AS label, COUNT(h.history_id) AS total FROM days
+      LEFT JOIN route_history h ON h.query_time>=d-INTERVAL 8 HOUR AND h.query_time&lt;d+INTERVAL 16 HOUR
+      GROUP BY d ORDER BY d
+  </select>
+  <select id="popular" resultType="map">
+    SELECT DENSE_RANK() OVER (ORDER BY COUNT(*) DESC) AS position,s.station_name AS name,COUNT(*) AS total
+    FROM route_history h JOIN stations s ON h.origin_station_id=s.station_id
+    GROUP BY s.station_id,s.station_name ORDER BY total DESC,s.station_id LIMIT 8
+  </select>
+  <update id="insertBetween" statementType="CALLABLE">
+    {CALL sp_insert_station_between(#{line_id},#{a},#{b},#{station_id},#{code},
+      #{ac},#{ac_sec},#{ca},#{ca_sec},#{cb},#{cb_sec},#{bc},#{bc_sec})}
+  </update>
+  <update id="interrupt" statementType="CALLABLE">
+    {CALL sp_create_interruption(#{id},FROM_UNIXTIME(#{start}),FROM_UNIXTIME(#{end}),#{reason},#{actor})}
+  </update>
+  <update id="cancel">
+    UPDATE service_interruptions SET is_cancelled=1 WHERE interruption_id=#{id} AND is_cancelled=0 AND end_time>UTC_TIMESTAMP()
+  </update>
+  <select id="lockBase" resultType="java.math.BigDecimal">
+    SELECT fare_yuan FROM fare_rules WHERE min_distance_m=0 FOR UPDATE
+  </select>
+  <delete id="clearTiers">DELETE FROM fare_rules WHERE min_distance_m>0</delete>
+  <insert id="setFare">
+    INSERT INTO fare_rules VALUES (#{meters},#{price},UTC_TIMESTAMP())
+      ON DUPLICATE KEY UPDATE fare_yuan=#{price},updated_at=UTC_TIMESTAMP()
+  </insert>
+  <insert id="log">
+    INSERT INTO operation_logs(operator_id,operation_type,target_table,target_id,change_detail)
+    VALUES(#{actor},#{action},#{target},#{key},JSON_OBJECT('summary',#{detail}))
+  </insert>
+</mapper>

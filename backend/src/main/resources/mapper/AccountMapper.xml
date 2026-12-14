@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.metro.mapper.AccountMapper">
+<select id="login" resultType="map">
+    SELECT user_id AS id,password_hash FROM users WHERE username=#{username} AND is_active=1
+  </select>
+  <select id="profile" resultType="map">
+    SELECT user_id AS id,username,role FROM users WHERE user_id=#{id} AND is_active=1
+  </select>
+  <insert id="create">
+    INSERT INTO users(username,password_hash,role) VALUES(#{username},#{hash},#{role})
+  </insert>
+  <insert id="history">
+    INSERT INTO route_history(user_id,origin_station_id,destination_station_id,strategy,algorithm,
+      result_status,total_distance_m,total_time_sec,transfer_count,estimated_fare,network_version_no)
+    VALUES(#{uid},#{start},#{end},#{strategy},#{algorithm},#{status},#{distance},#{duration},#{changes},#{fare},#{version})
+  </insert>
+  <sql id="intent">
+    origin_station_id AS `start`,destination_station_id AS `end`,
+    IF(strategy='TRANSFER','transfers',LOWER(strategy)) AS mode
+  </sql>
+  <select id="recent" resultType="map">
+    SELECT history_id AS id,<include refid="intent"/>,LOWER(algorithm) AS algorithm,
+      result_status,total_distance_m,total_time_sec,transfer_count,estimated_fare,network_version_no,
+      UNIX_TIMESTAMP(query_time)*1000 AS queried
+    FROM route_history WHERE user_id=#{uid} ORDER BY query_time DESC,history_id DESC LIMIT 21 OFFSET #{offset}
+  </select>
+  <select id="favorites" resultType="map">
+    SELECT favorite_id AS id,<include refid="intent"/>,'dijkstra' AS algorithm FROM favorites
+    WHERE user_id=#{uid} ORDER BY favorite_id DESC
+  </select>
+  <insert id="saveFavorite">
+    INSERT INTO favorites(user_id,origin_station_id,destination_station_id,strategy)
+    VALUES(#{uid},#{start},#{end},#{strategy})
+  </insert>
+  <delete id="removeFavorite">DELETE FROM favorites WHERE user_id=#{uid} AND favorite_id=#{id}</delete>
+</mapper>

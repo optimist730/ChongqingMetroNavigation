@@ -1,54 +1,45 @@
-import { computed, ref } from 'vue'
-import { modes, type Mode, type Algorithm } from './api'
+import { ref, watch } from 'vue'
+import { api, session, type Mode, type Algorithm } from './api'
 
-export type Journey = { start: number; end: number; mode: Mode; algorithm: Algorithm }
-const storageKey = 'metro-cq.journeys.v1'
-
-export function journeyKey(item: Journey) {
-  return [item.start, item.end, item.mode, item.algorithm].join('-')
-}
-
-function valid(item: Journey) {
-  return item && Number.isSafeInteger(item.start) && Number.isSafeInteger(item.end)
-    && modes.some(m => m.id === item.mode) && ['dijkstra', 'floyd'].includes(item.algorithm)
+export type Journey = {
+  id?: number; start: number; end: number; mode: Mode; algorithm: Algorithm
+  queried?: number; total_time_sec?: number; estimated_fare?: number; result_status?: string
 }
 
 export function useJourneys() {
   const history = ref<Journey[]>([])
   const favorites = ref<Journey[]>([])
-  const temporary = ref(false)
-  try {
-    const data = JSON.parse(localStorage.getItem(storageKey) ?? '{}')
-    if (Array.isArray(data.history)) history.value = data.history.filter(valid)
-    if (Array.isArray(data.favorites)) favorites.value = data.favorites.filter(valid)
-  } catch { temporary.value = true }
+  const error = ref('')
+  const page = ref(0)
+  const more = ref(false)
+  const pending = ref(false)
+  let sequence = 0
 
-  function save() {
+  async function refresh(index = 0) {
+    const check = ++sequence
+    error.value = ''
+    if (!session.value.user) { history.value = []; favorites.value = []; return }
     try {
-      localStorage.setItem(storageKey, JSON.stringify({ history: history.value, favorites: favorites.value }))
-      temporary.value = false
-    } catch { temporary.value = true }
+      const [recent, saved] = await Promise.all([api<Journey[]>('/api/history?page=' + index),api<Journey[]>('/api/favorites')])
+      if (sequence !== check) return
+      history.value = recent.slice(0,20)
+      more.value = recent.length > 20
+      page.value = index
+      favorites.value = saved
+    } catch (e) { error.value = (e as Error).message }
   }
-
-  const keys = computed(() => new Set(favorites.value.map(journeyKey)))
-  const isFavorite = (item: Journey) => keys.value.has(journeyKey(item))
-
-  function toggleFavorite(item: Journey) {
-    if (isFavorite(item)) favorites.value = favorites.value.filter(j => journeyKey(j) !== journeyKey(item))
-    else favorites.value.unshift(item)
-    save()
+  watch(() => session.value.user?.id, () => refresh())
+  const match = (item: Journey) => favorites.value.find(j => j.start === item.start && j.end === item.end && j.mode === item.mode)
+  async function toggle(item: Journey) {
+    if (pending.value) return
+    pending.value = true
+    error.value = ''
+    const saved = match(item)
+    try {
+      favorites.value = await (saved ? api<Journey[]>('/api/favorites/' + saved.id, {}, 'DELETE')
+        : api<Journey[]>('/api/favorites', {start:item.start,end:item.end,mode:item.mode}))
+    } catch (e) { error.value = (e as Error).message }
+    finally { pending.value = false }
   }
-
-  function remember(item: Journey) {
-    history.value = [item, ...history.value.filter(j => journeyKey(j) !== journeyKey(item))].slice(0, 30)
-    save()
-  }
-
-  function clearHistory() {
-    if (window.confirm('清空本机的查询历史？已收藏的路线会保留。')) {
-      history.value = []
-      save()
-    }
-  }
-  return { history, favorites, temporary, clearHistory, remember, isFavorite, toggleFavorite }
+  return { history, favorites, error, page, more, refresh, toggle, isFavorite: (item: Journey) => !!match(item) }
 }

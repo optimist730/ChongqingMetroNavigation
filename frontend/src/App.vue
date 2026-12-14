@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { api, modes, type Algorithm, type Mode, type Network, type Route, type StationDetail } from './api'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { api, session, beijing, type Session, modes, type Algorithm, type Mode, type Network, type Route, type StationDetail } from './api'
 import Icon from './Icon.vue'
 import MetroMap from './MetroMap.vue'
 import StationPicker from './StationPicker.vue'
@@ -8,8 +8,10 @@ import Chongqing from './Chongqing.vue'
 import Directory from './Directory.vue'
 import RouteDetails from './RouteDetails.vue'
 import StationInfo from './StationInfo.vue'
-import { journeyKey, useJourneys, type Journey } from './journeys'
-import Management from './Management.vue'
+import { useJourneys, type Journey } from './journeys'
+import Account from './Account.vue'
+const Management = defineAsyncComponent(() => import('./Management.vue'))
+const account = ref<InstanceType<typeof Account>>()
 
 const pages = [
   { id: 'route', label: '路线规划', icon: 'route' },
@@ -33,7 +35,14 @@ const expanded = ref(false)
 const inspecting = ref(false)
 const quickPage = ref(0)
 const savedTab = ref(false)
-const { history, favorites, temporary, clearHistory, remember, isFavorite, toggleFavorite } = useJourneys()
+const { history, favorites, error: tripError, refresh, more, page: historyPage, toggle, isFavorite } = useJourneys()
+function toggleFavorite(item: Journey) {
+  if (!session.value.user) account.value?.show()
+  else void toggle(item)
+}
+watch(() => session.value.user, user => {
+  if (page.value === 'manage' && user?.role !== 'ADMIN') navigate('route')
+})
 const stationError = ref('')
 const networkError = ref('')
 const routeError = ref('')
@@ -75,6 +84,7 @@ function navigate(to: typeof page.value) {
   activeLine.value = null
   expanded.value = false
   page.value = to
+  if (to === 'journeys') void refresh()
   nextTick(() => sidebar.value?.scrollTo(0, 0))
 }
 
@@ -102,6 +112,7 @@ watch([start, end, algorithm], () => { ++requestId; routes.value = []; routeErro
 async function load() {
   isLoading.value = true; networkError.value = ''
   try {
+    if (!session.value.csrf) session.value = await api<Session>('/api/auth/session')
     const first = !network.value
     network.value = await api<Network>('/api/network')
     if (first) {
@@ -116,7 +127,35 @@ async function load() {
     networkError.value = (e as Error).message
   } finally { isLoading.value = false }
 }
-onMounted(load)
+// A scheduled closure can start or expire without changing the database version.
+let timer: number
+let checking = false
+async function checkStatus() {
+  if (!network.value || isLoading.value || busy.value || checking || document.hidden || page.value === 'manage') return
+  checking = true
+  try {
+    const current = network.value
+    const status = await api<{graph_version:number;interrupted:number[]}>('/api/network/status')
+    if (network.value !== current || isLoading.value || busy.value) return
+    const closures = new Set(status.interrupted)
+    if (status.graph_version !== current.graph_version ||
+        current.ride_edges.some(e => e.interrupted !== closures.has(e.id))) {
+      const hadRoute = routes.value.length > 0
+      await load()
+      if (hadRoute) routeError.value = '运营状态已变化，请重新规划路线。'
+    }
+  } catch { networkError.value = '暂时无法更新运营状态，请检查连接。' }
+  finally { checking = false }
+}
+onMounted(() => {
+  void load()
+  timer = window.setInterval(checkStatus, 20000)
+  document.addEventListener('visibilitychange', checkStatus)
+})
+onUnmounted(() => {
+  clearInterval(timer)
+  document.removeEventListener('visibilitychange', checkStatus)
+})
 
 async function inspect(id: number) {
   detail.value = null
@@ -155,14 +194,10 @@ async function calculate(compare = false) {
   const request = ++requestId
   busy.value = true; routeError.value = ''
   try {
-    const startCode = stations.value.get(start.value)?.station_codes?.[0]
-    const endCode = stations.value.get(end.value)?.station_codes?.[0]
-    const params = {
-      ...(startCode ? { start_station_code: startCode } : { start_station_id: start.value }),
-      ...(endCode ? { end_station_code: endCode } : { end_station_id: end.value }),
-      mode: mode.value, algorithm: algorithm.value,
-    }
-    const result = compare ? (await api<{ routes: Route[] }>('/api/route/compare', params)).routes : [await api<Route>('/api/route', params)]
+    const params = { start_station_id: start.value, end_station_id: end.value,
+      mode: mode.value, algorithm: algorithm.value, compare }
+    const url = '/api/routes/plan'
+    const result = compare ? (await api<{ routes: Route[] }>(url, params)).routes : [await api<Route>(url, params)]
     if (request !== requestId) return
     if (result.some(item => item.graph_version !== network.value?.graph_version)) {
       await load()
@@ -170,7 +205,6 @@ async function calculate(compare = false) {
       return
     }
     routes.value = result
-    if (journey.value && current.value?.reachable) remember(journey.value)
     await nextTick()
     sidebar.value?.scrollTo(0, 0)
   } catch (e) { if (request === requestId) routeError.value = (e as Error).message }
@@ -181,7 +215,6 @@ function changeMode(next: Mode) {
   mode.value = next
   closeDetail()
   activeLine.value = null
-  if (journey.value && current.value?.reachable) remember(journey.value)
 }
 </script>
 
@@ -197,11 +230,14 @@ function changeMode(next: Mode) {
           <Icon :name="item.icon" :size="19" />{{ item.label }}
         </button>
       </nav>
-      <button class="workspace" @click="navigate(page === 'manage' ? 'route' : 'manage')">
+      <div class="user-zone">
+      <button v-if="session.user?.role === 'ADMIN'" class="workspace" @click="navigate(page === 'manage' ? 'route' : 'manage')">
         <Icon :name="page === 'manage' ? 'back' : 'grid'" :size="17" />
         {{ page === 'manage' ? '返回出行' : '管理工作台' }}
         <Icon v-if="page !== 'manage'" name="outbound" :size="15" />
       </button>
+      <Account ref="account" @logout="navigate('route')" />
+      </div>
     </div>
   </header>
   <main>
@@ -259,31 +295,43 @@ function changeMode(next: Mode) {
             <div v-else class="results">
               <div class="section-title">
                 <button class="link-button" @click="routes = []; closeDetail(); activeLine = null"><Icon name="back" :size="17" />修改行程</button>
-                <button v-if="journey && current.reachable" class="link-button" :class="{ starred: isFavorite(journey) }" @click="toggleFavorite(journey)">
+                <button v-if="journey && current.reachable && journey.start !== journey.end" class="link-button" :class="{ starred: isFavorite(journey) }" @click="toggleFavorite(journey)">
                   <Icon name="star" :size="17"/>{{ isFavorite(journey) ? '已收藏' : '收藏' }}
                 </button>
               </div>
               <h1 v-if="journey">{{ stationName(journey.start) }} <Icon name="arrow" /> {{ stationName(journey.end) }}</h1>
+              <p class="notice error" v-if="tripError || current.warning">{{ tripError || current.warning }}</p>
               <RouteDetails :network="network" :route="current" :routes="routes" @select="changeMode" />
             </div>
           </template>
           <Directory v-else-if="page !== 'journeys'" :key="page" :page="page" :network="network" v-model:active-line="activeLine" @station="inspect" />
           <section v-else class="directory">
             <h1>我的出行</h1>
-            <p class="muted">{{ temporary ? '浏览器存储不可用，仅保留至页面关闭。' : '查询历史和收藏仅保存在本机浏览器。' }}</p>
+            <div class="empty" v-if="!session.user">
+              <Icon name="user" :size="38" />登录后查看历史，并在不同设备使用收藏。
+              <button class="primary" @click="account?.show()">登录或注册</button>
+            </div>
+            <template v-else>
+            <p class="muted">历史显示当时的估算。重新规划使用当前路网。</p>
+            <p class="notice error" v-if="tripError">{{ tripError }}</p>
             <div class="switcher">
               <button :class="{ selected: !savedTab }" @click="savedTab = false"><Icon name="history" :size="16" />查询历史</button>
               <button :class="{ selected: savedTab }" @click="savedTab = true"><Icon name="star" :size="16" />我的收藏</button>
             </div>
-            <div v-for="item in (savedTab ? favorites : history)" :key="journeyKey(item)" class="journey">
+            <div v-for="item in (savedTab ? favorites : history)" :key="item.id" class="journey">
               <button :disabled="!stations.has(item.start) || !stations.has(item.end)" @click="replay(item)">
                 <strong>{{ stationName(item.start) }} <Icon name="arrow" :size="15" /> {{ stationName(item.end) }}</strong>
                 <small>{{ modes.find(m => m.id === item.mode)?.name }} · {{ item.algorithm === 'floyd' ? 'Floyd' : 'Dijkstra' }} · 重新规划</small>
+                <small v-if="item.queried">{{ beijing(item.queried) }} · {{ item.result_status === 'SUCCESS' ? Math.ceil((item.total_time_sec ?? 0)/60) + ' 分钟 · ¥' + item.estimated_fare : '不可达' }}</small>
               </button>
-              <button class="icon-button" :class="{ starred: isFavorite(item) }" :aria-label="isFavorite(item) ? '取消收藏' : '收藏'" @click="toggleFavorite(item)"><Icon name="star" /></button>
+              <button v-if="item.start !== item.end" class="icon-button" :class="{ starred: isFavorite(item) }" :aria-label="isFavorite(item) ? '取消收藏' : '收藏'" @click="toggleFavorite(item)"><Icon name="star" /></button>
             </div>
             <p v-if="!(savedTab ? favorites : history).length" class="empty"><Icon :name="savedTab ? 'star' : 'history'" :size="35" />{{ savedTab ? '在规划结果中点亮星标，收藏常用路线。' : '规划路线后，就能在这里重新查询。' }}</p>
-            <button v-else-if="!savedTab" class="link-button" @click="clearHistory"><Icon name="trash" :size="15" />清空历史</button>
+            <div class="pagination" v-if="!savedTab && (historyPage || more)">
+              <button :disabled="!historyPage" @click="refresh(historyPage - 1)">上一页</button>
+              第 {{ historyPage + 1 }} 页 <button :disabled="!more" @click="refresh(historyPage + 1)">下一页</button>
+            </div>
+            </template>
           </section>
         </aside>
         <div class="map-column" ref="mapPanel" :class="{ expanded }" @keydown.esc="expanded = false">

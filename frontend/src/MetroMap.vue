@@ -24,7 +24,7 @@ const observer = new ResizeObserver(([entry]) => {
 onMounted(() => observer.observe(surface.value!))
 onUnmounted(() => observer.disconnect())
 const rawMap = ref(false)
-const sourceMapUrl = '/source-map.png'
+const sourceMapUrl = '/all.png'
 const hover = ref<number | null>(null)
 const pointers = new Map<number, Point>()
 let press: { id: number; station?: number; point: Point } | undefined
@@ -124,21 +124,26 @@ function samePoint(point: number[], reference?: number[]) {
 }
 
 const geometry = computed(() => {
-  const bySegment = new Map<string, { d: string; line: number; ids: number[]; enabled: boolean; aligned: boolean }>()
+  const bySegment = new Map<string, { d: string; line: number; ids: number[]; enabled: boolean; blocked: boolean; aligned: boolean }>()
+  const order = new Map(props.network.line_stations.map(m => [m.id, m.station_order]))
   for (const e of props.network.ride_edges) {
+    // Successful insertion leaves the old A–B pair in SQL for historical references.
+    if (!e.enabled && !lines.value.get(e.line_id)?.is_loop &&
+        Math.abs(order.get(e.from_line_station_id)! - order.get(e.to_line_station_id)!) > 1) continue
     const a = stations.value.get(Math.min(e.from_station, e.to_station))
     const b = stations.value.get(Math.max(e.from_station, e.to_station))
     if (!a || !b) continue
     const key = `${e.line_id}:${a.id}:${b.id}`
     const existing = bySegment.get(key)
-    const enabled = e.enabled !== false && a.enabled !== false && b.enabled !== false && lines.value.get(e.line_id)?.enabled !== false
+    const enabled = e.available && !e.interrupted && e.enabled !== false && a.enabled !== false && b.enabled !== false && lines.value.get(e.line_id)?.enabled !== false
     if (existing) {
       existing.ids.push(e.id)
       existing.enabled ||= enabled
+      existing.blocked ||= e.interrupted
     } else {
       const source = a.originalPosition && b.originalPosition ? drawing.rides[key] : undefined
       bySegment.set(key, { d: source ?? `M${a.map_x},${a.map_y} ${b.map_x},${b.map_y}`,
-                           line: e.line_id, ids: [e.id], enabled, aligned: Boolean(source) })
+                           line: e.line_id, ids: [e.id], enabled, blocked: e.interrupted, aligned: Boolean(source) })
     }
   }
   return [...bySegment.values()].map(row => ({ ...row, color: lines.value.get(row.line)?.color ?? '#6b8c82', key: row.ids[0] }))
@@ -247,7 +252,7 @@ watch(() => props.focusId, id => {
             <text x="374" y="659" transform="rotate(90 374 659)">嘉陵江</text><text x="1568" y="922">长江</text>
           </g>
           <g v-if="!rawMap" fill="none" stroke-linecap="round" stroke-linejoin="round">
-            <path v-for="edge in geometry" :key="edge.key" :d="edge.d" :stroke="edge.color" :stroke-width="Math.min(6, 3.6 * zoom ** .5)" vector-effect="non-scaling-stroke" :opacity="!edge.enabled ? .38 : activeLine && edge.line !== activeLine ? .16 : route?.reachable ? .17 : 1" :stroke-dasharray="edge.enabled && edge.aligned ? undefined : '5 11'" />
+            <path v-for="edge in geometry" :key="edge.key" :d="edge.d" :stroke="edge.blocked ? '#da4328' : edge.color" :stroke-width="Math.min(6, 3.6 * zoom ** .5)" vector-effect="non-scaling-stroke" :opacity="edge.blocked ? 1 : !edge.enabled ? .38 : activeLine && edge.line !== activeLine ? .16 : route?.reachable ? .17 : 1" :stroke-dasharray="edge.enabled && !edge.blocked ? undefined : '5 11'" />
           </g>
           <g fill="none" stroke-linecap="round" stroke-linejoin="round">
             <path v-for="edge in highlight" :key="`halo-${edge.key}`" :d="edge.d" stroke="#f9fffb" stroke-width="11" vector-effect="non-scaling-stroke" :stroke-dasharray="edge.aligned ? undefined : '5 11'" />
@@ -273,6 +278,12 @@ watch(() => props.focusId, id => {
           <text v-if="labels.has(s.id)" :x="labels.get(s.id)!.x" :y="labels.get(s.id)!.y" :text-anchor="labels.get(s.id)!.anchor" class="map-stop-label" :class="{ 'map-stop-strong': s.endpoint || s.selected }">{{ s.name }}</text>
         </g>
       </svg>
+      <details v-if="network.ride_edges.some(e=>e.interrupted)" class="service-warning">
+        <summary><Icon name="alert" :size="14" /> {{ network.ride_edges.filter(e=>e.interrupted).length }} 个方向临时停运</summary>
+        <p v-for="e in network.ride_edges.filter(e=>e.interrupted)" :key="e.id">
+          {{ lines.get(e.line_id)?.name }} · {{ stations.get(e.from_station)?.name }} → {{ stations.get(e.to_station)?.name }}
+        </p>
+      </details>
       <div class="map-tools" aria-label="缩放控制">
         <button title="放大" aria-label="放大" @click="scaleTo(zoom * 1.3)"><Icon name="plus" :size="21" /></button>
         <span>{{ Math.round(zoom * 100) }}%</span>
@@ -280,7 +291,7 @@ watch(() => props.focusId, id => {
         <button :title="route?.reachable ? '适应路线' : '恢复全图'" aria-label="适应视图" @click="fit"><Icon name="fit" :size="19" /></button>
         <button title="恢复全图" aria-label="恢复全图" @click="reset"><Icon name="target" :size="19" /></button>
       </div>
-      <div class="map-hint"><Icon name="mouse" :size="15" />拖动平移 · 滚轮缩放</div>
+      <div class="map-hint"><Icon name="mouse" :size="15" />拖动平移 · 滚轮缩放 · 非地理比例</div>
     </div>
     <div class="map-legend" aria-label="线路筛选">
       <button :class="{ current: !activeLine }" @click="activeLine = null"><Icon name="layers" :size="15" />全部</button>

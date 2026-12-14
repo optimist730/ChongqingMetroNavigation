@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.metro.mapper.NetworkMapper">
+<select id="version" resultType="long">SELECT version_no FROM network_version WHERE id=1</select>
+  <select id="interrupted" resultType="long">
+    SELECT DISTINCT segment_id FROM service_interruptions
+    WHERE is_cancelled=0 AND start_time&lt;=UTC_TIMESTAMP() AND UTC_TIMESTAMP()&lt;end_time
+    ORDER BY segment_id
+  </select>
+  <select id="lockVersion" resultType="long">SELECT version_no FROM network_version WHERE id=1 FOR UPDATE</select>
+  <select id="stations" resultType="map">
+    SELECT station_id AS id, station_code,station_name AS name,description,facilities,
+      longitude,latitude,district,map_x,map_y,is_active AS enabled
+    FROM stations ORDER BY created_at,station_id
+  </select>
+  <select id="lines" resultType="map">
+    SELECT line_id AS id,line_code,line_name AS name,color_hex AS color,is_loop,is_active AS enabled
+    FROM `lines` ORDER BY line_code
+  </select>
+  <select id="memberships" resultType="map">
+    SELECT line_station_id AS id,station_id,line_id,display_code AS station_code,
+           station_order,is_active AS enabled,available
+    FROM v_line_station_detail ORDER BY line_id,station_order
+  </select>
+  <select id="segments" resultType="map">
+    SELECT segment_id AS id,line_id,from_station,to_station,from_line_station_id,to_line_station_id,
+           distance_m,run_time_sec AS time_s,distance_source,time_source,
+           is_active AS enabled,available,interrupted
+    FROM v_segments ORDER BY line_id,from_line_station_id,to_line_station_id
+  </select>
+  <select id="transfers" resultType="map">
+    SELECT transfer_id AS id,station_id,from_line_id,to_line_id,transfer_time_sec AS time_s,
+      time_source,note,is_active AS enabled,available FROM v_transfers ORDER BY transfer_id
+  </select>
+  <select id="activeStation" resultType="boolean">
+    SELECT EXISTS(SELECT 1 FROM stations WHERE station_id=#{id} AND is_active=1)
+  </select>
+  <select id="edges" resultType="map">
+    SELECT * FROM v_routing_edges ORDER BY edge_type,edge_id
+  </select>
+  <select id="fare" resultType="java.math.BigDecimal">SELECT fn_estimate_fare(#{meters})</select>
+</mapper>

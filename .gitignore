@@ -2,4 +2,10 @@
 /data/runtime/
 /frontend/dist/
 /frontend/node_modules/
+/backend/target/
+/backend/src/main/resources/application-local.*
+/backend/application-local.*
+/backend/.env
+/database/runtime/
+/database/backups/
 __pycache__/
