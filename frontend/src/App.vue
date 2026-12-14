@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { api, session, beijing, type Session, modes, type Algorithm, type Mode, type Network, type Route, type StationDetail } from './api'
+import { api, session, beijing, type Session, modes, type Mode, type Network, type Route, type StationDetail } from './api'
 import Icon from './Icon.vue'
 import MetroMap from './MetroMap.vue'
 import StationPicker from './StationPicker.vue'
@@ -24,7 +24,7 @@ const network = ref<Network | null>(null)
 const start = ref<number | null>(null)
 const end = ref<number | null>(null)
 const mode = ref<Mode>('time')
-const algorithm = ref<Algorithm>('dijkstra')
+const algorithm = 'dijkstra' as const
 const pick = ref<'start' | 'end' | null>(null)
 const routes = ref<Route[]>([])
 const detail = ref<StationDetail | null>(null)
@@ -66,7 +66,7 @@ const quickStops = computed(() => quickPicks.flatMap(([name, icon]) => {
 }))
 const quickVisible = computed(() => quickStops.value.slice(quickPage.value * 6, quickPage.value * 6 + 6))
 const journey = computed<Journey | null>(() => start.value == null || end.value == null ? null : {
-  start: start.value, end: end.value, mode: mode.value, algorithm: algorithm.value,
+  start: start.value, end: end.value, mode: mode.value, algorithm,
 })
 const editingEnd = ref(false)
 const quickTarget = computed(() => pick.value ?? (start.value != null && (end.value == null || editingEnd.value) ? 'end' : 'start'))
@@ -99,7 +99,6 @@ function replay(item: Journey) {
   start.value = stations.value.get(item.start)?.enabled === false ? null : item.start
   end.value = stations.value.get(item.end)?.enabled === false ? null : item.end
   mode.value = item.mode
-  algorithm.value = item.algorithm
   if (start.value == null || end.value == null) {
     routeError.value = '原行程的站点已停用，请重新选择。'
     return
@@ -107,7 +106,7 @@ function replay(item: Journey) {
   nextTick(() => calculate())
 }
 
-watch([start, end, algorithm], () => { ++requestId; routes.value = []; routeError.value = ''; busy.value = false }, { flush: 'sync' })
+watch([start, end], () => { ++requestId; routes.value = []; routeError.value = ''; busy.value = false }, { flush: 'sync' })
 
 async function load() {
   isLoading.value = true; networkError.value = ''
@@ -195,7 +194,7 @@ async function calculate(compare = false) {
   busy.value = true; routeError.value = ''
   try {
     const params = { start_station_id: start.value, end_station_id: end.value,
-      mode: mode.value, algorithm: algorithm.value, compare }
+      mode: mode.value, algorithm, compare }
     const url = '/api/routes/plan'
     const result = compare ? (await api<{ routes: Route[] }>(url, params)).routes : [await api<Route>(url, params)]
     if (request !== requestId) return
@@ -262,10 +261,6 @@ function changeMode(next: Mode) {
                 </div>
                 <div class="section-title">
                   <h2><Icon name="settings" :size="19" />出行偏好</h2>
-                  <label class="algorithm">算法
-                    <select v-model="algorithm" aria-label="路径算法"><option value="dijkstra">Dijkstra</option><option value="floyd">Floyd</option></select>
-                    <Icon name="down" :size="13" />
-                  </label>
                 </div>
                 <div class="modes">
                   <button v-for="item in modes" :key="item.id" type="button" :disabled="busy" :aria-pressed="item.id === mode" @click="mode = item.id">
@@ -321,7 +316,7 @@ function changeMode(next: Mode) {
             <div v-for="item in (savedTab ? favorites : history)" :key="item.id" class="journey">
               <button :disabled="!stations.has(item.start) || !stations.has(item.end)" @click="replay(item)">
                 <strong>{{ stationName(item.start) }} <Icon name="arrow" :size="15" /> {{ stationName(item.end) }}</strong>
-                <small>{{ modes.find(m => m.id === item.mode)?.name }} · {{ item.algorithm === 'floyd' ? 'Floyd' : 'Dijkstra' }} · 重新规划</small>
+                <small>{{ modes.find(m => m.id === item.mode)?.name }} · 重新规划</small>
                 <small v-if="item.queried">{{ beijing(item.queried) }} · {{ item.result_status === 'SUCCESS' ? Math.ceil((item.total_time_sec ?? 0)/60) + ' 分钟 · ¥' + item.estimated_fare : '不可达' }}</small>
               </button>
               <button v-if="item.start !== item.end" class="icon-button" :class="{ starred: isFavorite(item) }" :aria-label="isFavorite(item) ? '取消收藏' : '收藏'" @click="toggleFavorite(item)"><Icon name="star" /></button>

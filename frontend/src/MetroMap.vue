@@ -22,8 +22,20 @@ const observer = new ResizeObserver(([entry]) => {
   height.value = entry.contentRect.height
 })
 onMounted(() => observer.observe(surface.value!))
-onUnmounted(() => observer.disconnect())
 const rawMap = ref(false)
+const switching = ref(false)
+let switchTimer: number | undefined
+function setRawMap(value: boolean) {
+  if (rawMap.value === value) return
+  rawMap.value = value
+  switching.value = true
+  window.clearTimeout(switchTimer)
+  switchTimer = window.setTimeout(() => { switching.value = false }, 420)
+}
+onUnmounted(() => {
+  observer.disconnect()
+  window.clearTimeout(switchTimer)
+})
 const sourceMapUrl = '/all.png'
 const hover = ref<number | null>(null)
 const pointers = new Map<number, Point>()
@@ -216,15 +228,6 @@ function fit() {
   offset.value = { x: ((rawMap.value ? 1000 : 980) - (left + right) / 2) * sx.value, y: (919 - (top + bottom) / 2) * sy.value }
 }
 watch([() => props.route, activeLine, rawMap, width, height], fit)
-watch(() => props.focusId, id => {
-  const point = id && stops.value.find(s => s.id === id)
-  if (point) {
-    offset.value = {
-      x: offset.value.x + width.value * (width.value > 600 ? .66 : .5) - point.x,
-      y: offset.value.y + height.value * (width.value > 600 ? .5 : .78) - point.y,
-    }
-  } else fit()
-})
 </script>
 
 <template>
@@ -235,24 +238,25 @@ watch(() => props.focusId, id => {
         <p><b>{{ network.lines.length }}</b> 条线路 <span>·</span> <b>{{ network.stations.length }}</b> 座车站</p>
       </div>
       <div class="switcher map-switch" aria-label="地图类型">
-        <button :class="{ selected: !rawMap }" @click="rawMap = false">示意图</button>
-        <button :class="{ selected: rawMap }" @click="rawMap = true">原图</button>
+        <button :class="{ selected: !rawMap }" @click="setRawMap(false)">示意图</button>
+        <button :class="{ selected: rawMap }" @click="setRawMap(true)">原图</button>
       </div>
-      <a v-if="rawMap" class="icon-button" :href="sourceMapUrl" download="重庆轨道交通线网.png" title="下载原图" aria-label="下载原图"><Icon name="download" :size="18" /></a>
       <button class="icon-button" :aria-label="expanded ? '退出全屏' : '全屏地图'" :title="expanded ? '退出全屏' : '全屏地图'" @click="expanded = !expanded">
         <Icon :name="expanded ? 'shrink' : 'expand'" :size="19" />
       </button>
     </div>
     <div class="map-stage">
       <svg ref="surface" class="map-svg" aria-label="可缩放轨道交通线网" @wheel="wheel" @pointerdown="startDrag" @pointermove="move" @pointerup="release" @pointercancel="release" @lostpointercapture="release">
-        <g :transform="`translate(${origin.x} ${origin.y}) scale(${sx} ${sy})`">
-          <image v-if="rawMap" :href="sourceMapUrl" width="2000" height="1838" />
-          <g v-else class="river" aria-hidden="true">
-            <path v-for="d in drawing.rivers" :key="d" :d="d" />
-            <text x="374" y="659" transform="rotate(90 374 659)">嘉陵江</text><text x="1568" y="922">长江</text>
-          </g>
-          <g v-if="!rawMap" fill="none" stroke-linecap="round" stroke-linejoin="round">
-            <path v-for="edge in geometry" :key="edge.key" :d="edge.d" :stroke="edge.blocked ? '#da4328' : edge.color" :stroke-width="Math.min(6, 3.6 * zoom ** .5)" vector-effect="non-scaling-stroke" :opacity="edge.blocked ? 1 : !edge.enabled ? .38 : activeLine && edge.line !== activeLine ? .16 : route?.reachable ? .17 : 1" :stroke-dasharray="edge.enabled && !edge.blocked ? undefined : '5 11'" />
+        <g :transform="`translate(${origin.x} ${origin.y}) scale(${sx} ${sy})`" :class="{ 'map-moving': switching }">
+          <image class="map-layer" :class="{ shown: rawMap }" :href="sourceMapUrl" width="2000" height="1838" />
+          <g class="map-layer" :class="{ shown: !rawMap }">
+            <g class="river" aria-hidden="true">
+              <path v-for="d in drawing.rivers" :key="d" :d="d" />
+              <text x="374" y="659" transform="rotate(90 374 659)">嘉陵江</text><text x="1568" y="922">长江</text>
+            </g>
+            <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+              <path v-for="edge in geometry" :key="edge.key" :d="edge.d" :stroke="edge.blocked ? '#da4328' : edge.color" :stroke-width="Math.min(6, 3.6 * zoom ** .5)" vector-effect="non-scaling-stroke" :opacity="edge.blocked ? 1 : !edge.enabled ? .38 : activeLine && edge.line !== activeLine ? .16 : route?.reachable ? .17 : 1" :stroke-dasharray="edge.enabled && !edge.blocked ? undefined : '5 11'" />
+            </g>
           </g>
           <g fill="none" stroke-linecap="round" stroke-linejoin="round">
             <path v-for="edge in highlight" :key="`halo-${edge.key}`" :d="edge.d" stroke="#f9fffb" stroke-width="11" vector-effect="non-scaling-stroke" :stroke-dasharray="edge.aligned ? undefined : '5 11'" />
@@ -260,7 +264,7 @@ watch(() => props.focusId, id => {
           </g>
         </g>
         <g v-for="s in stops" :key="s.id" :transform="`translate(${s.x} ${s.y})`"
-          class="map-stop" :data-station="s.id" :aria-label="s.name"
+          class="map-stop" :class="{ 'map-moving': switching }" :data-station="s.id" :aria-label="s.name"
           :opacity="(activeLine || route?.reachable) && !s.inLine && !routeStations.has(s.id) && !s.endpoint && !s.selected ? .24 : 1"
           @mouseenter="hover = s.id" @mouseleave="hover = null">
           <circle r="8" fill="transparent" />
@@ -269,7 +273,7 @@ watch(() => props.focusId, id => {
             :stroke-width="s.hub ? 1.8 : 1.4" />
           <path v-if="s.enabled === false" d="M-4-4 4 4M-4 4 4-4" stroke="#dc5249" stroke-width="2" />
         </g>
-        <g v-for="s in stops" :key="'label'+s.id" :transform="`translate(${s.x} ${s.y})`" pointer-events="none">
+        <g v-for="s in stops" :key="'label'+s.id" :transform="`translate(${s.x} ${s.y})`" :class="{ 'map-moving': switching }" pointer-events="none">
           <circle v-if="s.selected" r="14" stroke="#018d70" stroke-width="2" fill="#0b9e7933" />
           <g v-if="s.endpoint">
             <circle r="12" :fill="s.id === end ? '#f27349' : '#008e69'" stroke="white" stroke-width="2" class="endpoint-marker" />
@@ -295,7 +299,7 @@ watch(() => props.focusId, id => {
     </div>
     <div class="map-legend" aria-label="线路筛选">
       <button :class="{ current: !activeLine }" @click="activeLine = null"><Icon name="layers" :size="15" />全部</button>
-      <button v-for="line in network.lines" :key="line.id" :class="{ current: activeLine === line.id }" :aria-pressed="activeLine === line.id" @click="rawMap = false; activeLine = activeLine === line.id ? null : line.id"><i :style="{ background: line.color }" />{{ line.name }}{{ line.enabled === false ? ' (停用)' : '' }}</button>
+      <button v-for="line in network.lines" :key="line.id" :class="{ current: activeLine === line.id }" :aria-pressed="activeLine === line.id" @click="setRawMap(false); activeLine = activeLine === line.id ? null : line.id"><i :style="{ background: line.color }" />{{ line.name }}{{ line.enabled === false ? ' (停用)' : '' }}</button>
     </div>
   </section>
 </template>

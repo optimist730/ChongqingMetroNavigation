@@ -18,7 +18,6 @@ const paths: Record<string, string> = {
   bolt: 'M14 2 4 14h7l-1 8 10-12h-7z',
   landmark: 'm3 9 9-6 9 6H3Zm2 3v6m5-6v6m4-6v6m5-6v6M2 21h20',
   building: 'M3 21V8h7v13m0-18h9v18M2 21h20M6 12h1m-1 4h1m6-9h2m-2 4h2m-2 4h2',
-  download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
   leaf: 'M20 3C17 6 5 2 4 13c-1 9 12 10 15 2 2-5 1-9 1-12ZM3 22l11-11',
   down: 'm5 9 7 7 7-7',
   back: 'M20 12H4m7-7-7 7 7 7',

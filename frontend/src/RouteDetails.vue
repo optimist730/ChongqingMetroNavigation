@@ -37,7 +37,6 @@ function objective(route: Route) {
   <article class="result-card" aria-live="polite">
     <div class="section-title">
       <h2><Icon name="route" :size="18" />{{ preference(route)?.name }}</h2>
-      <span class="subtle-tag">{{ route.algorithm === 'dijkstra' ? 'Dijkstra' : 'Floyd' }}</span>
     </div>
     <p v-if="!route.reachable || !route.edges.length" class="notice" :class="{ error: !route.reachable }">{{ route.message }}</p>
     <template v-if="route.totals">
